@@ -1,0 +1,280 @@
+{
+ "version": 2,
+ "config": {
+  "sample_questions": [
+   {
+    "id": "00000000000000000000000000000001",
+    "question": [
+     "What was spend by day last week?"
+    ]
+   },
+   {
+    "id": "00000000000000000000000000000002",
+    "question": [
+     "Which campaigns have the highest ROAS?"
+    ]
+   },
+   {
+    "id": "00000000000000000000000000000003",
+    "question": [
+     "What is CTR by placement?"
+    ]
+   }
+  ]
+ },
+ "data_sources": {
+  "tables": [
+   {
+    "identifier": "<catalog>.<schema>.auction_v3",
+    "description": [
+     "One row per auction for a decision. Bids is a JSON array string; winning bids carry SelectionId."
+    ]
+   },
+   {
+    "identifier": "<catalog>.<schema>.click_v3",
+    "description": [
+     "One row per click URL fired. Key Id. Billable clicks have ClickBuckets:Unique.Value = true. Revenue is multiplied by 1,000,000."
+    ]
+   },
+   {
+    "identifier": "<catalog>.<schema>.conversion_v3",
+    "description": [
+     "One row per attributed conversion. EventId 1 view, 2 click, 3 server-to-server purchase. Gmv is multiplied by 1,000,000."
+    ]
+   },
+   {
+    "identifier": "<catalog>.<schema>.custom_event_v3",
+    "description": [
+     "One row per custom event URL fired."
+    ]
+   },
+   {
+    "identifier": "<catalog>.<schema>.decision_v3",
+    "description": [
+     "One row per placement in a request. Key DecisionId. Joins to request on RequestId."
+    ]
+   },
+   {
+    "identifier": "<catalog>.<schema>.impression_v3",
+    "description": [
+     "One row per impression URL fired. Key Id. ImpressionId repeats if the URL is fired again. Revenue is multiplied by 1,000,000."
+    ]
+   },
+   {
+    "identifier": "<catalog>.<schema>.request_v3",
+    "description": [
+     "One row per ad decision request. Key RequestId."
+    ]
+   },
+   {
+    "identifier": "<catalog>.<schema>.selection_v3",
+    "description": [
+     "One row per ad returned for a placement. Key SelectionId. One ad slot = DecisionId + DecisionIdx."
+    ]
+   },
+   {
+    "identifier": "<catalog>.<schema>.userdb_v3",
+    "description": [
+     "One row per UserDB action. Joins on UserKey."
+    ]
+   }
+  ]
+ },
+ "instructions": {
+  "text_instructions": [
+   {
+    "id": "00000000000000000000000000000004",
+    "content": [
+     "Kevel ad server event logs (Data Shipping V3 models).\n",
+     "METRICS\n",
+     "- Impressions = SUM(ImpressionCount) on impression_v3. Never COUNT(*).\n",
+     "- Clicks = SUM(ClickCount) on click_v3 where ClickBuckets:Unique.Value::boolean is true. Raw clicks = SUM(ClickCount) over all rows.\n",
+     "- Revenue (advertiser spend) = (SUM(impression_v3.Revenue) + SUM(click_v3.Revenue)) / 1000000. Both tables are needed.\n",
+     "- Purchases = SUM(CustomEventCount) on conversion_v3 where EventId = 3. GMV = SUM(Gmv) / 1000000 on conversion_v3.\n",
+     "- CTR = clicks / impressions. ROAS = GMV / revenue.\n",
+     "- Decision requests = SUM(DecisionCount) on decision_v3.\n",
+     "DATES\n",
+     "- Kevel reporting dates every metric by the ad request time, which is the ImpressionCreatedOn column on impression_v3, click_v3 and conversion_v3. When the user asks for numbers by day, or numbers that match Kevel reporting, group by CAST(ImpressionCreatedOn AS DATE).\n",
+     "- Only group by EventCreatedOn when the user explicitly asks when the event itself happened. Say which date was used.\n",
+     "RULES\n",
+     "- Filter NetworkId (a string, e.g. '12345') when the user names a network.\n",
+     "- Never use IsLastModified as an event time. Never filter date ranges on the dt column: it is a string with inconsistent padding.\n",
+     "- Revenue and Gmv are stored multiplied by 1,000,000. Always divide by 1000000 before showing money.\n",
+     "- One ad slot is DecisionId + DecisionIdx. Join selection_v3, impression_v3, click_v3, conversion_v3 to each other on both columns. Join click_v3 to impression_v3 on ImpressionId.\n",
+     "- Do not add revenue from two tables with a plain join, which multiplies rows. Aggregate each table first, then join or UNION ALL.\n",
+     "- Columns holding JSON are strings: use the : operator or from_json.\n",
+     "- A selection is an ad that was returned; an impression exists only if its URL fired. Do not treat selections as impressions.\n"
+    ]
+   }
+  ],
+  "example_question_sqls": [
+   {
+    "id": "00000000000000000000000000000005",
+    "question": [
+     "What were impressions, clicks, CTR and spend by day?"
+    ],
+    "sql": [
+     "WITH imp AS (\n",
+     "  SELECT CAST(ImpressionCreatedOn AS DATE) AS day, SUM(ImpressionCount) AS impressions, SUM(Revenue) AS revenue\n",
+     "  FROM <catalog>.<schema>.impression_v3 GROUP BY 1),\n",
+     "clk AS (\n",
+     "  SELECT CAST(ImpressionCreatedOn AS DATE) AS day,\n",
+     "         SUM(CASE WHEN ClickBuckets:Unique.Value::boolean THEN ClickCount ELSE 0 END) AS clicks, SUM(Revenue) AS revenue\n",
+     "  FROM <catalog>.<schema>.click_v3 GROUP BY 1)\n",
+     "SELECT imp.day, imp.impressions, COALESCE(clk.clicks, 0) AS clicks,\n",
+     "       COALESCE(clk.clicks, 0) / NULLIF(imp.impressions, 0) AS ctr,\n",
+     "       (imp.revenue + COALESCE(clk.revenue, 0)) / 1000000 AS revenue\n",
+     "FROM imp LEFT JOIN clk ON clk.day = imp.day ORDER BY imp.day\n"
+    ]
+   },
+   {
+    "id": "00000000000000000000000000000006",
+    "question": [
+     "What is total spend by flight?"
+    ],
+    "sql": [
+     "SELECT AdvertiserId, CampaignId, FlightId, SUM(revenue) / 1000000 AS revenue\n",
+     "FROM (SELECT AdvertiserId, CampaignId, FlightId, Revenue AS revenue FROM <catalog>.<schema>.impression_v3\n",
+     "      UNION ALL\n",
+     "      SELECT AdvertiserId, CampaignId, FlightId, Revenue FROM <catalog>.<schema>.click_v3) t\n",
+     "GROUP BY AdvertiserId, CampaignId, FlightId ORDER BY revenue DESC\n"
+    ]
+   },
+   {
+    "id": "00000000000000000000000000000007",
+    "question": [
+     "What are purchases and GMV by campaign?"
+    ],
+    "sql": [
+     "SELECT CampaignId, SUM(CustomEventCount) AS purchases, SUM(Gmv) / 1000000 AS gmv\n",
+     "FROM <catalog>.<schema>.conversion_v3 WHERE EventId = 3 GROUP BY CampaignId ORDER BY gmv DESC\n"
+    ]
+   },
+   {
+    "id": "00000000000000000000000000000008",
+    "question": [
+     "What are purchases and GMV by day?"
+    ],
+    "sql": [
+     "SELECT CAST(ImpressionCreatedOn AS DATE) AS day, SUM(CustomEventCount) AS purchases, SUM(Gmv) / 1000000 AS gmv\n",
+     "FROM <catalog>.<schema>.conversion_v3 WHERE EventId = 3 GROUP BY 1 ORDER BY 1\n"
+    ]
+   },
+   {
+    "id": "00000000000000000000000000000009",
+    "question": [
+     "What share of returned ads recorded an impression, by flight?"
+    ],
+    "sql": [
+     "SELECT s.FlightId, COUNT(*) AS selections, COUNT(i.ImpressionId) AS selections_with_impression\n",
+     "FROM <catalog>.<schema>.selection_v3 s\n",
+     "LEFT JOIN (SELECT DISTINCT DecisionId, DecisionIdx, ImpressionId FROM <catalog>.<schema>.impression_v3) i\n",
+     "  ON i.DecisionId = s.DecisionId AND i.DecisionIdx = s.DecisionIdx\n",
+     "GROUP BY s.FlightId ORDER BY selections DESC\n"
+    ]
+   },
+   {
+    "id": "0000000000000000000000000000000a",
+    "question": [
+     "Which search terms get the most impressions?"
+    ],
+    "sql": [
+     "SELECT SearchTerm, SUM(ImpressionCount) AS impressions FROM <catalog>.<schema>.impression_v3\n",
+     "WHERE SearchTerm IS NOT NULL GROUP BY SearchTerm ORDER BY impressions DESC LIMIT 50\n"
+    ]
+   }
+  ],
+  "join_specs": [
+   {
+    "id": "0000000000000000000000000000000b",
+    "left": {
+     "identifier": "<catalog>.<schema>.decision_v3",
+     "alias": "decision_v3"
+    },
+    "right": {
+     "identifier": "<catalog>.<schema>.request_v3",
+     "alias": "request_v3"
+    },
+    "sql": [
+     "`decision_v3`.`RequestId` = `request_v3`.`RequestId`",
+     "--rt=FROM_RELATIONSHIP_TYPE_MANY_TO_ONE--"
+    ]
+   },
+   {
+    "id": "0000000000000000000000000000000c",
+    "left": {
+     "identifier": "<catalog>.<schema>.selection_v3",
+     "alias": "selection_v3"
+    },
+    "right": {
+     "identifier": "<catalog>.<schema>.decision_v3",
+     "alias": "decision_v3"
+    },
+    "sql": [
+     "`selection_v3`.`DecisionId` = `decision_v3`.`DecisionId`",
+     "--rt=FROM_RELATIONSHIP_TYPE_MANY_TO_ONE--"
+    ]
+   },
+   {
+    "id": "0000000000000000000000000000000d",
+    "left": {
+     "identifier": "<catalog>.<schema>.impression_v3",
+     "alias": "impression_v3"
+    },
+    "right": {
+     "identifier": "<catalog>.<schema>.selection_v3",
+     "alias": "selection_v3"
+    },
+    "sql": [
+     "`impression_v3`.`DecisionId` = `selection_v3`.`DecisionId` AND `impression_v3`.`DecisionIdx` = `selection_v3`.`DecisionIdx`",
+     "--rt=FROM_RELATIONSHIP_TYPE_MANY_TO_ONE--"
+    ]
+   },
+   {
+    "id": "0000000000000000000000000000000e",
+    "left": {
+     "identifier": "<catalog>.<schema>.click_v3",
+     "alias": "click_v3"
+    },
+    "right": {
+     "identifier": "<catalog>.<schema>.impression_v3",
+     "alias": "impression_v3"
+    },
+    "sql": [
+     "`click_v3`.`ImpressionId` = `impression_v3`.`ImpressionId`",
+     "--rt=FROM_RELATIONSHIP_TYPE_MANY_TO_ONE--"
+    ]
+   },
+   {
+    "id": "0000000000000000000000000000000f",
+    "left": {
+     "identifier": "<catalog>.<schema>.conversion_v3",
+     "alias": "conversion_v3"
+    },
+    "right": {
+     "identifier": "<catalog>.<schema>.selection_v3",
+     "alias": "selection_v3"
+    },
+    "sql": [
+     "`conversion_v3`.`DecisionId` = `selection_v3`.`DecisionId` AND `conversion_v3`.`DecisionIdx` = `selection_v3`.`DecisionIdx`",
+     "--rt=FROM_RELATIONSHIP_TYPE_MANY_TO_ONE--"
+    ]
+   },
+   {
+    "id": "00000000000000000000000000000010",
+    "left": {
+     "identifier": "<catalog>.<schema>.auction_v3",
+     "alias": "auction_v3"
+    },
+    "right": {
+     "identifier": "<catalog>.<schema>.decision_v3",
+     "alias": "decision_v3"
+    },
+    "sql": [
+     "`auction_v3`.`DecisionId` = `decision_v3`.`DecisionId`",
+     "--rt=FROM_RELATIONSHIP_TYPE_MANY_TO_ONE--"
+    ]
+   }
+  ]
+ }
+}
