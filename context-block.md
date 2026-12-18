@@ -5,7 +5,6 @@
 - Database / schema:
 - Tables: request=, decision=, selection=, auction=, impression=, click=,
   conversion=, custom_event=, userdb=
-- Network IDs:
 - Reporting time zone:
 
 ## Models and keys
@@ -30,7 +29,8 @@ One ad slot = DecisionId + DecisionIdx.
   and scan a wider EventCreatedOn range to include late events.
 
 ## Rules
-1. Always filter NetworkId (string) and a half-open EventCreatedOn range.
+1. Always filter a half-open EventCreatedOn range. If the tables hold more
+   than one network, also filter NetworkId (a string).
 2. Never use IsLastModified as event time. Never range-filter the dt string.
 3. Revenue and Gmv are multiplied by 1,000,000.
 4. Use the count columns, not COUNT(*), for impressions, clicks, purchases.
